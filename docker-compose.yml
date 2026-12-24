@@ -1,0 +1,41 @@
+services:
+  research-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: uniimente-research-in-api:local
+    pull_policy: build
+    ports:
+      - "127.0.0.1:${RESEARCH_IN_PORT:-8080}:8080"
+    environment:
+      LIVE: "false"
+      READ_ONLY_EXTERNAL: "true"
+      RESEARCH_API_READ_ONLY: "${RESEARCH_API_READ_ONLY:-false}"
+      RESEARCH_IN_HOST: "0.0.0.0"
+      RESEARCH_IN_PORT: "8080"
+      RESEARCH_IN_DB_PATH: "/data/research.sqlite3"
+    volumes:
+      - research_in_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2).read()",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  research_in_data:

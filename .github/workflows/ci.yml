@@ -9,13 +9,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: 'pnpm'
-      - run: corepack enable
-      - run: pnpm install
+      - run: pnpm install --no-frozen-lockfile
       - run: pnpm lint
       - run: pnpm test
       - run: pnpm turbo build --filter=web --filter=ingestion
+
+  research-api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s services/research_api/tests -v
+      - run: docker compose config --quiet
 
