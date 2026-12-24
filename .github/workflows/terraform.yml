@@ -2,15 +2,18 @@
 
 name: Terraform Infrastructure
 
+# Started by a person, never by a merge: this changes the outside world, and merging code is not permission to do that.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'infrastructure/**' # Trigger only on changes within the infrastructure directory
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Apply the infrastructure plan. Type "apply" to confirm.'
+        required: true
+        type: string
 
 jobs:
   terraform:
+    if: inputs.confirm == 'apply' && github.ref == 'refs/heads/main'
     name: 'Terraform Checks and Apply'
     runs-on: ubuntu-latest
 

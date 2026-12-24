@@ -2,16 +2,19 @@
 
 name: Deploy Backend (Ingestion Service)
 
+# Started by a person, never by a merge: this changes the outside world, and merging code is not permission to do that.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'apps/ingestion/**' # Trigger on changes in the ingestion service directory
-      - 'packages/**'       # Trigger on changes in shared packages
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Deploy the ingestion service to Fly.io. Type "deploy" to confirm.'
+        required: true
+        type: string
 
 jobs:
   deploy:
+    if: inputs.confirm == 'deploy' && github.ref == 'refs/heads/main'
+    environment: production
     name: Build and Deploy to Fly.io
     runs-on: ubuntu-latest
 
