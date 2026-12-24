@@ -65,12 +65,56 @@ class TestUrlValidationAndSsrfGuard(unittest.TestCase):
             "http://[fe80::1]/",
             "http://[fe80::1%25eth0]/",
             "http://example.com:99999/",
+            "http://１２７.０.０.１/",
+            "http://127。0。0。1/",
+            "http://ｌocalhost/",
+            "http://Ｌocalhost/",
+            "http://127．0．0．1/",
+            "http://127｡0｡0｡1/",
+            "http://localhost./",
+            "http://localhost../",
+            "http://localhost。/",
+            "http://127.0.0.1./",
+            "http://sub.localhost./",
+            "http://[::1]./",
+            "http://xn--8g7ccp.0.0.1/",
+            "http://xn--ocalhost-6h39b/",
+            "http://xn--127001-rr3ebb/",
+            "http://xn--localhost-/",
+            "http://bücher.example/",
+            "http://example.com\uff1a80/",
             "not-a-url",
         ]
         for bad in bad_urls:
             with self.subTest(url=bad[:80]):
                 with self.assertRaises(ValidationError):
                     validate_and_normalize_url(bad)
+
+    def test_unicode_homoglyph_and_punycode_loopback_report_ssrf_or_invalid(self) -> None:
+        ssrf_cases = [
+            "http://１２７.０.０.１/",
+            "http://127。0。0。1/",
+            "http://ｌocalhost/",
+            "http://127．0．0．1/",
+            "http://127｡0｡0｡1/",
+            "http://localhost./",
+            "http://127.0.0.1./",
+            "http://xn--8g7ccp.0.0.1/",
+            "http://xn--ocalhost-6h39b/",
+            "http://xn--127001-rr3ebb/",
+            "http://xn--localhost-/",
+        ]
+        for bad in ssrf_cases:
+            with self.subTest(url=bad):
+                with self.assertRaises(ValidationError) as ctx:
+                    validate_and_normalize_url(bad)
+                self.assertEqual(ctx.exception.code, "SSRF_BLOCKED")
+                self.assertEqual(ctx.exception.status, 400)
+
+        with self.assertRaises(ValidationError) as ctx:
+            validate_and_normalize_url("http://bücher.example/")
+        self.assertEqual(ctx.exception.code, "INVALID_URL")
+        self.assertEqual(ctx.exception.status, 400)
 
 
 class TestResearchApiHttp(unittest.TestCase):
@@ -262,6 +306,28 @@ class TestResearchApiHttp(unittest.TestCase):
         s_ssrf, _, err_ssrf = self._request("POST", "/ingest", {"url": "http://169.254.169.254/latest/meta-data/"})
         self.assertEqual(s_ssrf, 400)
         self.assertEqual(err_ssrf["error"]["code"], "SSRF_BLOCKED")
+
+        # IDNA/Unicode homoglyph, punycode, and trailing-dot loopback SSRF bypasses blocked over HTTP.
+        for bad_url in (
+            "http://１２７.０.０.１/",
+            "http://127。0。0。1/",
+            "http://ｌocalhost/",
+            "http://localhost./",
+            "http://127.0.0.1./",
+            "http://xn--8g7ccp.0.0.1/",
+            "http://xn--ocalhost-6h39b/",
+            "http://xn--127001-rr3ebb/",
+            "http://xn--localhost-/",
+        ):
+            with self.subTest(http_ssrf_url=bad_url):
+                status_bad, _, err_bad = self._request("POST", "/ingest", {"url": bad_url})
+                self.assertEqual(status_bad, 400)
+                self.assertEqual(err_bad["error"]["code"], "SSRF_BLOCKED")
+
+        # Non-ASCII non-loopback host also fails closed with HTTP 400.
+        s_idn, _, err_idn = self._request("POST", "/ingest", {"url": "http://bücher.example/"})
+        self.assertEqual(s_idn, 400)
+        self.assertEqual(err_idn["error"]["code"], "INVALID_URL")
 
         # Prompt injection stored strictly as untrusted data.
         s_inj, _, rec = self._request(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
+import unicodedata
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -23,6 +24,7 @@ ALLOWED_INGEST_KEYS = frozenset({"url", "title", "summary", "content", "source",
 ITEM_ID_RE = re.compile(r"^(?:[0-9a-f]{24}|[0-9a-f]{64})$")
 CONTROL_OR_SPACE_RE = re.compile(r"[\x00-\x20\x7f]")
 BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa", ".localdomain")
+_IDNA_DOT_TRANSLATION = str.maketrans({"\u3002": ".", "\uff0e": ".", "\uff61": "."})
 
 
 class ValidationError(ValueError):
@@ -63,6 +65,34 @@ def _is_forbidden_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> boo
     )
 
 
+def _normalize_host_candidate(host: str) -> str:
+    """NFKC-normalize host, map IDNA dot equivalents to '.', strip trailing dots, and lowercase."""
+    return unicodedata.normalize("NFKC", host).translate(_IDNA_DOT_TRANSLATION).rstrip(".").lower()
+
+
+def _assert_host_allowed(candidate: str) -> None:
+    if not candidate:
+        raise ValidationError("INVALID_URL", "url must include a valid host")
+    if candidate == "localhost" or candidate.endswith(BLOCKED_HOST_SUFFIXES):
+        raise ValidationError("SSRF_BLOCKED", f"host '{candidate}' is blocked by SSRF guard")
+    ip_literal = _parse_ip_literal(candidate)
+    if ip_literal is not None and _is_forbidden_ip(ip_literal):
+        raise ValidationError("SSRF_BLOCKED", f"IP address '{ip_literal}' is blocked by SSRF guard")
+
+
+def _decode_punycode_labels(host_norm: str) -> str:
+    parts: list[str] = []
+    for label in host_norm.split("."):
+        if label.startswith("xn--"):
+            try:
+                parts.append(label[4:].encode("ascii").decode("punycode"))
+            except (UnicodeError, ValueError):
+                parts.append(label)
+        else:
+            parts.append(label)
+    return ".".join(parts)
+
+
 def validate_and_normalize_url(raw_url: Any) -> str:
     """Validate an http(s) URL, blocking SSRF targets and embedded credentials."""
     if not isinstance(raw_url, str) or not raw_url:
@@ -72,7 +102,10 @@ def validate_and_normalize_url(raw_url: Any) -> str:
     if CONTROL_OR_SPACE_RE.search(raw_url):
         raise ValidationError("INVALID_URL", "url must not contain whitespace or control characters")
 
-    parsed = urlsplit(raw_url)
+    try:
+        parsed = urlsplit(raw_url)
+    except ValueError as exc:
+        raise ValidationError("INVALID_URL", "url is malformed") from exc
     scheme = parsed.scheme.lower()
     if scheme not in {"http", "https"}:
         raise ValidationError("INVALID_URL_SCHEME", "only http:// and https:// URLs are permitted")
@@ -85,15 +118,30 @@ def validate_and_normalize_url(raw_url: Any) -> str:
     if "%" in host:
         raise ValidationError("SSRF_BLOCKED", "IPv6 zone identifiers are not permitted")
 
-    host_norm = host.rstrip(".").lower()
-    if not host_norm:
-        raise ValidationError("INVALID_URL", "url must include a valid host")
-    if host_norm == "localhost" or host_norm.endswith(BLOCKED_HOST_SUFFIXES):
-        raise ValidationError("SSRF_BLOCKED", f"host '{host_norm}' is blocked by SSRF guard")
+    # Fail closed on any non-ASCII netloc or host (blocks fullwidth digits/letters, ideographic dots, and homoglyphs).
+    if not parsed.netloc.isascii() or not host.isascii():
+        _assert_host_allowed(_normalize_host_candidate(host))
+        try:
+            idna_ascii = host.encode("idna").decode("ascii")
+        except UnicodeError:
+            pass
+        else:
+            _assert_host_allowed(_normalize_host_candidate(idna_ascii))
+        raise ValidationError("INVALID_URL", "url netloc and host must contain only ASCII characters")
 
-    ip_literal = _parse_ip_literal(host_norm)
-    if ip_literal is not None and _is_forbidden_ip(ip_literal):
-        raise ValidationError("SSRF_BLOCKED", f"IP address '{ip_literal}' is blocked by SSRF guard")
+    # Defense in depth: NFKC-normalize and validate against localhost, trailing-dot, and IP literal SSRF rules.
+    host_norm = _normalize_host_candidate(host)
+    if not host_norm.isascii():
+        raise ValidationError("INVALID_URL", "normalized url host must contain only ASCII characters")
+    _assert_host_allowed(host_norm)
+
+    if any(label.startswith("xn--") for label in host_norm.split(".")):
+        try:
+            decoded_idna = host_norm.encode("ascii").decode("idna")
+        except UnicodeError as exc:
+            _assert_host_allowed(_normalize_host_candidate(_decode_punycode_labels(host_norm)))
+            raise ValidationError("INVALID_URL", "url host contains invalid punycode") from exc
+        _assert_host_allowed(_normalize_host_candidate(decoded_idna))
 
     try:
         port = parsed.port
